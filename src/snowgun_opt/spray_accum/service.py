@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Iterable
+from typing import Iterable, Mapping
 
 from snowgun_opt.nozzle_reduce.contracts import NozzleReductionOutput
 from snowgun_opt.resort_store.contracts import PolicyGeneration, WeightSnapshot
@@ -122,10 +122,35 @@ class SprayGradientAccumulator:
         }
         self.reset_buffer()
 
+    @staticmethod
+    def _resolve_scale_f(
+        zone: str,
+        gun_tag: str,
+        zone_scales: Mapping[str, float] | None,
+        gun_scales: Mapping[object, float] | None,
+    ) -> float:
+        """Resolve the authoritative contribution scale for one gun.
+
+        Per-gun guard dispositions take precedence (they encode hard block and
+        marginal shielding), then zone-level scales, then full contribution.
+        """
+
+        if gun_scales is not None:
+            exact = gun_scales.get((zone, gun_tag))
+            if exact is not None:
+                return float(exact)
+            by_tag = gun_scales.get(gun_tag)  # type: ignore[arg-type]
+            if by_tag is not None:
+                return float(by_tag)
+        if zone_scales is not None:
+            return float(zone_scales.get(zone, 1.0))
+        return 1.0
+
     def ingest_batch(
         self,
         batch: ScaledNozzleBatch,
         zone_scales: dict[str, float] | None = None,
+        gun_scales: Mapping[tuple[str, str], float] | Mapping[str, float] | None = None,
     ) -> int:
         """Accumulate integer-tick gradients from one scaled snowgun micro-batch."""
         if batch.policy_gen != self._policy_gen:
@@ -142,9 +167,13 @@ class SprayGradientAccumulator:
                 continue
             self._seen_guns.add(ident)
 
-            scale_f = float(zone_scales.get(vec.piste_zone, 1.0)) if zone_scales else 1.0
+            scale_f = self._resolve_scale_f(
+                vec.piste_zone, vec.gun_tag, zone_scales, gun_scales
+            )
             scale_ticks = _quantize_float(scale_f)
             if scale_ticks <= 0:
+                # Hard-frozen guns (and fully blocked zones) exit the update: they
+                # contribute neither gradient numerator nor the mean denominator.
                 self._skipped_idle += 1
                 continue
 
@@ -162,10 +191,13 @@ class SprayGradientAccumulator:
         self,
         batches: Iterable[ScaledNozzleBatch],
         zone_scales: dict[str, float] | None = None,
+        gun_scales: Mapping[tuple[str, str], float] | Mapping[str, float] | None = None,
     ) -> int:
         count = 0
         for batch in batches:
-            count += self.ingest_batch(batch, zone_scales=zone_scales)
+            count += self.ingest_batch(
+                batch, zone_scales=zone_scales, gun_scales=gun_scales
+            )
         return count
 
     def ingest_reduction(

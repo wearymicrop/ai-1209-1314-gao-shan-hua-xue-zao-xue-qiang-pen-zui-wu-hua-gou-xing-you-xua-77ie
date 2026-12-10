@@ -38,7 +38,7 @@ class ConfigReconciler:
         reduction: NozzleReductionOutput,
         guarded: GuardedConfigResult,
     ) -> RankingReconcileReport:
-        """Verify nozzle set conservation and integer-tick scaling consistency."""
+        """Verify nozzle set conservation, tick scaling, and no-overtake ranking."""
         before_ids = {(x.piste_zone, x.gun_tag) for x in reduction.ordered_nozzles}
         after_ids = {(x.piste_zone, x.gun_tag) for x in guarded.ranked_configs}
         blocked_cnt = sum(1 for c in guarded.ranked_configs if c.tag_status == "BLOCKED")
@@ -52,6 +52,8 @@ class ConfigReconciler:
                     tick_ok = False
                     break
 
+        rank_invariant_ok = self._check_guard_rank_invariant(guarded)
+
         return RankingReconcileReport(
             policy_gen=self._generation.policy_gen,
             pre_guard_total=len(before_ids),
@@ -60,7 +62,27 @@ class ConfigReconciler:
             marginal_shielded_total=guarded.marginal_shielded_total,
             leader_gun_tag=leader,
             tick_integrity_ok=tick_ok,
+            rank_invariant_ok=rank_invariant_ok,
+            joint_defense_total=len(guarded.joint_decisions),
+            joint_defense_activated=guarded.joint_defense_total,
         )
+
+    @staticmethod
+    def _check_guard_rank_invariant(guarded: GuardedConfigResult) -> bool:
+        """Blocked guns form the suffix; retained order follows the canonical raw order.
+
+        This is the structural guarantee that guard downweighting can never promote a
+        candidate that originally trailed a healthier configuration.
+        """
+        saw_blocked = False
+        for cfg in guarded.ranked_configs:
+            if cfg.tag_status == "BLOCKED":
+                saw_blocked = True
+            elif saw_blocked:
+                return False
+        retained = [c for c in guarded.ranked_configs if c.tag_status != "BLOCKED"]
+        keys = [(-c.raw_score_ticks, c.piste_zone, c.gun_tag) for c in retained]
+        return keys == sorted(keys)
 
     def verify_five_modes(
         self,
@@ -251,7 +273,11 @@ class ConfigReconciler:
         scaled_list = [scaler.scale_chunk(ch, moments) for ch in chunks]
         reduced = reducer.reduce_stream(scaled_list)
         guarded = guard.screen_reduction(reduced, accum.state_view())
-        accum.ingest_batches(scaled_list, zone_scales=guarded.zone_scales)
+        accum.ingest_batches(
+            scaled_list,
+            zone_scales=guarded.zone_scales,
+            gun_scales=guarded.gun_scales,
+        )
         step = accum.apply_decay_step()
 
         return ModeSignature(

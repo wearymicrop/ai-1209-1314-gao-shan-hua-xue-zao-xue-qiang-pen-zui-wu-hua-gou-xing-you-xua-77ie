@@ -39,6 +39,9 @@ class RankingReconcileReport:
     marginal_shielded_total: int
     leader_gun_tag: str
     tick_integrity_ok: bool
+    rank_invariant_ok: bool = True
+    joint_defense_total: int = 0
+    joint_defense_activated: int = 0
 
 
 @dataclass(slots=True)

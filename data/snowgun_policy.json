@@ -25,7 +25,14 @@
         "dampen_scale": 0.30,
         "marginal_wb_low": -2.5,
         "marginal_wb_high": -0.5,
-        "max_marginal_freeze": 0.22
+        "max_marginal_freeze": 0.22,
+        "joint_defense_enabled": true,
+        "joint_residual_avg_risk": 0.45,
+        "joint_residual_max_risk": 0.55,
+        "joint_yield_loss_rate": 0.15,
+        "joint_risk_reduction": 0.45,
+        "joint_risk_value_weight": 1.0,
+        "joint_safety_preempts_cost": true
       }
     },
     "alpine-gen2": {
@@ -52,7 +59,14 @@
         "dampen_scale": 0.25,
         "marginal_wb_low": -2.2,
         "marginal_wb_high": -0.4,
-        "max_marginal_freeze": 0.18
+        "max_marginal_freeze": 0.18,
+        "joint_defense_enabled": true,
+        "joint_residual_avg_risk": 0.42,
+        "joint_residual_max_risk": 0.52,
+        "joint_yield_loss_rate": 0.12,
+        "joint_risk_reduction": 0.40,
+        "joint_risk_value_weight": 1.0,
+        "joint_safety_preempts_cost": true
       }
     }
   }

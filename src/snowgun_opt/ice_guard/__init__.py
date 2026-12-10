@@ -4,8 +4,10 @@ from .contracts import (
     GuardedConfigResult,
     GuardedNozzleEntry,
     IceGuardThresholds,
+    JointDefenseDecision,
     ZoneFreezeDecision,
 )
+from .joint_defense import decide_joint_defense
 from .service import IceGuardScreen
 
 __all__ = [
@@ -13,5 +15,7 @@ __all__ = [
     "GuardedNozzleEntry",
     "IceGuardScreen",
     "IceGuardThresholds",
+    "JointDefenseDecision",
     "ZoneFreezeDecision",
+    "decide_joint_defense",
 ]

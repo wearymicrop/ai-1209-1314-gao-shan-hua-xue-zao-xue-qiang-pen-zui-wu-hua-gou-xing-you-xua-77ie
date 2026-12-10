@@ -311,3 +311,20 @@ class ResortStateStore:
             "SELECT COUNT(*) AS cnt FROM opt_event_log WHERE policy_gen = ?", (policy_gen,)
         ).fetchone()
         return int(row["cnt"]) if row else 0
+
+    def record_event(
+        self,
+        policy_gen: str,
+        event_kind: str,
+        payload: dict[str, Any] | None = None,
+    ) -> None:
+        """Append a generic audited event (e.g. joint-defense verdicts with basis)."""
+        with self._write_tx() as cur:
+            cur.execute(
+                "INSERT INTO opt_event_log (policy_gen, event_kind, payload_blob) VALUES (?, ?, ?)",
+                (
+                    policy_gen,
+                    event_kind,
+                    json.dumps(payload or {}, ensure_ascii=False, sort_keys=True, default=str),
+                ),
+            )

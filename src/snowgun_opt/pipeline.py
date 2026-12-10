@@ -17,7 +17,7 @@ from snowgun_opt.resort_store import (
 )
 from snowgun_opt.slope_intake import SlopeTelemetryIntake
 from snowgun_opt.spray_accum import SprayGradientAccumulator
-from snowgun_opt.wetbulb_scale import WetbulbFeatureScaler
+from snowgun_opt.wetbulb_scale import SCALE_TICKS, WetbulbFeatureScaler
 
 
 def _assets_root() -> Path:
@@ -120,7 +120,11 @@ class SnowgunOptimizationEngine:
 
         prior_snap = self._store.current_snapshot(gen.policy_gen)
         self._accum.reset_buffer()
-        self._accum.ingest_batches(scaled_batches, zone_scales=guarded.zone_scales)
+        self._accum.ingest_batches(
+            scaled_batches,
+            zone_scales=guarded.zone_scales,
+            gun_scales=guarded.gun_scales,
+        )
         step = self._accum.apply_decay_step()
         snap_key = f"snap-{gen.policy_gen}-ep{step.new_epoch}-{stream_hash[:8]}"
         snap = self._accum.export_snapshot(snap_key, sample_total=reduced.active_total)
@@ -146,9 +150,16 @@ class SnowgunOptimizationEngine:
         else:
             for alert in guarded.alerts:
                 self._store.record_frozen_zone(alert)
+            for decision in guarded.joint_decisions.values():
+                self._store.record_event(
+                    gen.policy_gen,
+                    "JOINT_DEFENSE_ACTIVATED" if decision.activate else "JOINT_DEFENSE_REVIEW",
+                    asdict(decision),
+                )
             committed_floats = step.updated_floats
 
         recon = reconciler.reconcile_guard_step(reduced, guarded)
+        joint_defense = [asdict(d) for d in guarded.joint_decisions.values()]
         return {
             "policy_gen": gen.policy_gen,
             "idem_key": receipt.idem_key,
@@ -158,16 +169,25 @@ class SnowgunOptimizationEngine:
             "idle_skipped": reduced.idle_skipped,
             "mean_score": round(reduced.mean_score_float, 8),
             "marginal_shielded": guarded.marginal_shielded_total,
+            "joint_defense": joint_defense,
+            "joint_defense_decisions": joint_defense,
+            "joint_defense_activated_zones": [
+                d.piste_zone for d in guarded.joint_decisions.values() if d.activate
+            ],
             "updated_coeffs": {k: round(v, 8) for k, v in committed_floats.items()},
             "reconciliation": asdict(recon),
             "top_configs": [
                 {
                     "rank": item.final_rank,
+                    "raw_rank": item.raw_rank,
                     "gun_tag": item.gun_tag,
                     "piste_zone": item.piste_zone,
+                    "raw_score": round(item.raw_score_ticks / SCALE_TICKS, 8),
                     "effective_score": round(item.effective_score, 8),
+                    "scale_used": item.scale_used,
                     "tag_status": item.tag_status,
                     "wetbulb_c": item.raw_wetbulb_c,
+                    "freeze_risk": item.freeze_risk,
                 }
                 for item in guarded.ranked_configs
             ],

@@ -15,8 +15,10 @@ from .contracts import (
     GuardedConfigResult,
     GuardedNozzleEntry,
     IceGuardThresholds,
+    JointDefenseDecision,
     ZoneFreezeDecision,
 )
+from .joint_defense import decide_joint_defense
 
 
 def _scale_ticks(raw_ticks: int, factor: float) -> int:
@@ -38,14 +40,32 @@ class IceGuardScreen:
         cfg = generation.settings_map.get("guard_rules", {})
         if not isinstance(cfg, dict):
             cfg = {}
+        joint_cfg = cfg.get("joint_defense", {})
+        if not isinstance(joint_cfg, dict):
+            joint_cfg = {}
+
+        def _rule(key: str, default: float | bool) -> float | bool:
+            if key in cfg:
+                return cfg[key]
+            if key in joint_cfg:
+                return joint_cfg[key]
+            return default
+
         limits = IceGuardThresholds(
             policy_gen=generation.policy_gen,
-            warn_freeze_mean=float(cfg.get("warn_freeze_mean", 0.40)),
-            block_freeze_mean=float(cfg.get("block_freeze_mean", 0.65)),
-            dampen_scale=float(cfg.get("dampen_scale", 0.30)),
-            marginal_wb_low=float(cfg.get("marginal_wb_low", -2.5)),
-            marginal_wb_high=float(cfg.get("marginal_wb_high", -0.5)),
-            max_marginal_freeze=float(cfg.get("max_marginal_freeze", 0.22)),
+            warn_freeze_mean=float(_rule("warn_freeze_mean", 0.40)),
+            block_freeze_mean=float(_rule("block_freeze_mean", 0.65)),
+            dampen_scale=float(_rule("dampen_scale", 0.30)),
+            marginal_wb_low=float(_rule("marginal_wb_low", -2.5)),
+            marginal_wb_high=float(_rule("marginal_wb_high", -0.5)),
+            max_marginal_freeze=float(_rule("max_marginal_freeze", 0.22)),
+            joint_defense_enabled=bool(_rule("joint_defense_enabled", True)),
+            joint_residual_avg_risk=float(_rule("joint_residual_avg_risk", 0.45)),
+            joint_residual_max_risk=float(_rule("joint_residual_max_risk", 0.55)),
+            joint_yield_loss_rate=float(_rule("joint_yield_loss_rate", 0.15)),
+            joint_risk_reduction=float(_rule("joint_risk_reduction", 0.45)),
+            joint_risk_value_weight=float(_rule("joint_risk_value_weight", 1.0)),
+            joint_safety_preempts_cost=bool(_rule("joint_safety_preempts_cost", True)),
         )
         return cls(limits)
 
@@ -59,6 +79,14 @@ class IceGuardScreen:
             return False
         in_band = self._limits.marginal_wb_low <= item.raw_wetbulb_c <= self._limits.marginal_wb_high
         return in_band and item.freeze_risk <= self._limits.max_marginal_freeze
+
+    def evaluate_joint_defense(
+        self,
+        zone_decision: ZoneFreezeDecision,
+        entries: list[GuardedNozzleEntry],
+    ) -> JointDefenseDecision:
+        """Decide and evidence the piste-level coordinated freeze defense verdict."""
+        return decide_joint_defense(self._limits, zone_decision, entries)
 
     def screen_reduction(
         self,
@@ -102,7 +130,9 @@ class IceGuardScreen:
                 )
 
         entries: list[GuardedNozzleEntry] = []
+        entries_by_zone: dict[str, list[GuardedNozzleEntry]] = {}
         marginal_cnt = 0
+        gun_scales: dict[tuple[str, str], float] = {}
         for item in reduction.ordered_nozzles:
             dec = decisions.get(item.piste_zone)
             z_scale = dec.zone_scale if dec else 1.0
@@ -120,32 +150,50 @@ class IceGuardScreen:
                 status = z_action
 
             eff_ticks = _scale_ticks(item.score_ticks, used_scale)
-            entries.append(
-                GuardedNozzleEntry(
-                    gun_tag=item.gun_tag,
-                    piste_zone=item.piste_zone,
-                    policy_gen=self._limits.policy_gen,
-                    raw_score_ticks=item.score_ticks,
-                    effective_ticks=eff_ticks,
-                    effective_score=eff_ticks / SCALE_TICKS,
-                    scale_used=used_scale,
-                    tag_status=status,
-                    raw_wetbulb_c=item.raw_wetbulb_c,
-                    freeze_risk=item.freeze_risk,
-                )
+            entry = GuardedNozzleEntry(
+                gun_tag=item.gun_tag,
+                piste_zone=item.piste_zone,
+                policy_gen=self._limits.policy_gen,
+                raw_score_ticks=item.score_ticks,
+                effective_ticks=eff_ticks,
+                effective_score=eff_ticks / SCALE_TICKS,
+                scale_used=used_scale,
+                tag_status=status,
+                raw_wetbulb_c=item.raw_wetbulb_c,
+                freeze_risk=item.freeze_risk,
+                snow_yield_label=item.snow_yield_label,
+                raw_rank=item.rank_pos,
             )
+            entries.append(entry)
+            entries_by_zone.setdefault(item.piste_zone, []).append(entry)
+            # The per-gun disposition is the single source of truth for both the
+            # ranking audit values and the gradient accumulator contribution weights.
+            gun_scales[(item.piste_zone, item.gun_tag)] = used_scale
 
+        # Ranking invariant: guard screening may hard-intercept BLOCKED guns to the
+        # tail, but multiplicative downweighting must never promote a candidate above
+        # a candidate that originally out-ranked it.  The canonical raw-score order
+        # (SPEC tiebreak: score desc, piste_zone ASC, gun_tag ASC) is therefore the
+        # ordering authority for every retained tier; scale_used only weights updates
+        # and is reported via effective_* fields.
         ordered = sorted(
             entries,
             key=lambda e: (
                 1 if e.tag_status == "BLOCKED" else 0,
-                -e.effective_ticks,
+                -e.raw_score_ticks,
                 e.piste_zone,
                 e.gun_tag,
             ),
         )
         for pos, entry in enumerate(ordered, start=1):
             entry.final_rank = pos
+
+        joint_decisions: dict[str, JointDefenseDecision] = {}
+        for zone in sorted(decisions):
+            joint_decisions[zone] = self.evaluate_joint_defense(
+                decisions[zone], entries_by_zone.get(zone, [])
+            )
+        joint_defense_total = sum(1 for d in joint_decisions.values() if d.activate)
 
         return GuardedConfigResult(
             policy_gen=self._limits.policy_gen,
@@ -154,6 +202,9 @@ class IceGuardScreen:
             ranked_configs=ordered,
             alerts=alerts,
             marginal_shielded_total=marginal_cnt,
+            gun_scales=gun_scales,
+            joint_decisions=joint_decisions,
+            joint_defense_total=joint_defense_total,
         )
 
     def _classify_zone(self, shard: PisteZoneShard, shielded: list[str]) -> ZoneFreezeDecision:

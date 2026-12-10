@@ -30,8 +30,16 @@ PYTHONPATH=src python3 -m snowgun_opt.cli fault-replay
 - `wetbulb_scale`：湿球温度、水气压比、核子喷嘴孔径、雾化射程的版本化定点数缩放与极端指数防上下溢。
 - `nozzle_reduce`：多雪道分片精排打分与梯度归约，基于 `10^12` 整数刻度和规范排序归并确保结合律等价。
 - `spray_accum`：喷嘴构型权重微批梯度累积、权重衰减步进与策略代次隔离。
-- `ice_guard`：冻堵高危雪道降权或阻断，同时对临界湿球区间（`-2.5°C ~ -0.5°C`）的稳定构型实施专项保留。
-- `config_reconcile`：护栏前后排序对账、五态等价回放与 `O(N)` 吞吐/P95/内存基准。
+- `ice_guard`：冻堵高危雪道降权或阻断，同时对临界湿球区间（`-2.5°C ~ -0.5°C`）的稳定构型实施专项保留；每枪处置刻度（`BLOCKED=0` / `MARGINAL_SHIELDED=1` / 其余取雪道缩放）作为排位审计值与梯度累加权重的唯一同源 `gun_scales`，并输出雪道级联防（Joint Defense）决策与依据。
+- `config_reconcile`：护栏前后排序对账（含“降权不得抬高原本落后高风险构型”的无反超不变量）、五态等价回放与 `O(N)` 吞吐/P95/内存基准。
+
+## 防冻处置与联防决策不变量
+
+1. **排位与权重同源**：`IceGuardScreen.screen_reduction` 对每支枪给出唯一 `scale_used` 并汇总为 `GuardedConfigResult.gun_scales[(piste_zone, gun_tag)]`；`SnowgunOptimizationEngine` 与五态对拍均把该映射传入 `SprayGradientAccumulator`。硬冻堵枪（`BLOCKED`，刻度 0）既不进梯度分子也不进均值分母，即“退出更新”；临界湿球保护枪（`MARGINAL_SHIELDED`，刻度 1）保留完整贡献；普通枪按雪道 `PASS=1.0` / `DAMPENED=dampen_scale` 加权。
+2. **降权不反超**：护栏排位以归约器规范原始分序（`-raw_score_ticks, piste_zone ASC, gun_tag ASC`）为保留段裁决权威，`BLOCKED` 一律沉到榜尾；乘性降权只体现在 `effective_*` 审计值与更新权重上，因此带负分的低分高风险构型不会因 `raw * scale` 向零收缩而反超健康构型。`RankingReconcileReport.rank_invariant_ok` 对该结构做自动校验。
+3. **分批/整批一致**：单条、微批、整批、乱序、空位填充五态的护栏排位标签、`gun_scales` 加权后的系数刻度与联防决策完全一致（0 tick 漂移）；引擎入口对 `batch_span=1 / 微批 / 整批` 同样给出相同排位与 `coeff_ticks`。
+4. **联防由系统裁决并给出依据**：`ice_guard.joint_defense.decide_joint_defense` 对每条雪道评估“已拦截冻堵枪 / 雪道降权或阻断 / 放行编队均值与峰值风险 / 临界湿球窗口”等触发码，结合联防产量损失率（`joint_yield_loss_rate`）与风险规避收益做确定性成本-收益裁决，输出 `JointDefenseDecision`（`activate`、`action`、`trigger_codes`、`basis` 中文依据、`evidence` 结构化指标、预计产量损失与风险暴露前后值）。已发生冻堵拦截时默认安全优先强制联防（`joint_safety_preempts_cost` 可关）；低暴露或产量代价占优时维持放行并说明原因。裁决随 `/api/nozzle/rank` 响应的 `joint_defense` 字段返回，并写入 `opt_event_log` 审计。
+5. **性能与内存**：新增映射与联防裁决均为 `O(N)` 常量因子扫描，不引入额外排序或数据拷贝；`bench` 的吞吐/P95/`peak_heap_kb` 与修复前同量级。
 
 ## 关键工程特性
 

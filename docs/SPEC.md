@@ -49,3 +49,16 @@
 1. 五态模式（`single`、`micro`、`full`、`permuted`、`idle_padded`）的排序序列、总评分刻度与更新后系数刻度偏差均为 `0` tick。
 2. 同分喷嘴构型严格按 `(piste_zone ASC, gun_tag ASC)` 确定性裁决。
 3. 任意停枪空位或未来时间戳样本对统计分母、得分和梯度分子的贡献严格为 `0`。
+4. **防冻处置同源**：每枪的护栏排位刻度（`GuardedNozzleEntry.scale_used`）与梯度更新使用的 `GuardedConfigResult.gun_scales[(piste_zone, gun_tag)]` 必须完全一致；`BLOCKED` 枪刻度为 `0` 且不计入梯度均值分母（退出更新），`MARGINAL_SHIELDED` 枪刻度为 `1.0`（保留完整贡献）。
+5. **降权无反超**：护栏输出的 `ranked_configs` 中，所有非 `BLOCKED` 条目必须严格按 `(-raw_score_ticks, piste_zone, gun_tag)` 有序，且全部 `BLOCKED` 条目位于榜尾；即任何乘性降权都不得使原本落后的高风险构型排位上升（`RankingReconcileReport.rank_invariant_ok=true`）。
+6. **入口批一致性**：同一遥测在 `batch_span=1`、微批切分与整批三种入口运行下，`top_configs` 的 `(rank, gun_tag)` 序列、`updated_coeffs` 的整数刻度以及 `joint_defense` 裁决完全相同。
+7. **联防裁决可审计**：每个雪道都有 `JointDefenseDecision`，包含布尔 `activate`、稳定动作码（`JOINT_DEFENSE` / `RELEASE_NORMAL` / `JOINT_DEFENSE_DISABLED`）、`trigger_codes`、非空 `basis` 依据行与结构化 `evidence`；裁决仅由策略代次的 `guard_rules.joint_*` 参数与当批遥测决定，与分批方式和到达顺序无关。
+
+## 6. `/api/nozzle/rank` 响应扩展字段
+
+除既有 `top_configs`（每项新增 `raw_rank`、`raw_score`、`scale_used`、`freeze_risk`）与 `reconciliation`（新增 `rank_invariant_ok`、`joint_defense_total`、`joint_defense_activated`）外，响应新增：
+
+- `joint_defense`（与别名 `joint_defense_decisions`）：按雪道排序的 `JointDefenseDecision` 列表，字段含 `piste_zone`、`activate`、`action`、`trigger_codes`、`basis`、`evidence`、`fleet/residual/protected/blocked_gun_total`、`*_avg/max_freeze_risk`、`elevated_gun_total`、`critical_wetbulb_gun_total`、`yield_base`、`estimated_yield_loss`、`risk_exposure_before/after`、`benefit_units`、`cost_units`、`decision_score`、`rationale`。
+- `joint_defense_activated_zones`：实际启动联防的雪道标签列表。
+
+联防裁决同时以 `JOINT_DEFENSE_ACTIVATED` / `JOINT_DEFENSE_REVIEW` 事件写入 `opt_event_log`，载荷为完整裁决 JSON。
